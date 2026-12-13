@@ -103,6 +103,7 @@ aside h3{margin:0;padding:12px 16px;font-size:14px;color:var(--dim);font-weight:
 <script>
 {
 const PREFIX='telinha-sala-v1-';
+const VERSION=3;
 const ABC='ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const $=id=>document.getElementById(id);
 const S={host:false,name:'',code:'',peer:null,stream:null,viewers:{},conn:null,mic:null,roster:[],voiceOut:{},voiceIn:{}};
@@ -128,14 +129,22 @@ function setRoster(list){
 function onVoiceCall(call){
   call.answer();
   call.on('stream',s=>{
+    const had=!!S.voiceIn[call.peer];
     stopVoice(call.peer);
-    const a=new Audio();a.autoplay=true;a.srcObject=s;
+    const a=document.createElement('audio');a.autoplay=true;a.playsInline=true;a.srcObject=s;
+    document.body.append(a);
     a.play().catch(()=>addMsg('','Clique em qualquer lugar da página para ouvir a voz dos outros',true));
     S.voiceIn[call.peer]={a,call};
+    if(!had)addMsg('','🔊 Voz conectada: '+nameOf(call.peer),true);
   });
   call.on('close',()=>stopVoice(call.peer));
 }
-function stopVoice(id){const v=S.voiceIn[id];if(!v)return;v.a.srcObject=null;delete S.voiceIn[id]}
+function stopVoice(id){const v=S.voiceIn[id];if(!v)return;v.a.srcObject=null;v.a.remove();delete S.voiceIn[id]}
+function nameOf(id){
+  if(S.host&&S.viewers[id])return S.viewers[id].name;
+  if(!S.host&&id===PREFIX+S.code)return S.hostName||'dono da sala';
+  return (S.names&&S.names[id])||'alguém';
+}
 function micLabel(){
   const b=$('micBtn');b.classList.remove('green','muted');
   if(!S.mic){b.textContent='🎤 Ligar microfone';return}
@@ -218,7 +227,8 @@ function hostData(conn,d){
   const v=S.viewers[conn.peer];if(!v||!d||typeof d!=='object')return;
   if(d.t==='join'){
     v.name=String(d.name||'Anônimo').slice(0,24);
-    conn.send({t:'welcome',host:S.name,sharing:!!S.stream});
+    conn.send({t:'welcome',host:S.name,sharing:!!S.stream,v:VERSION});
+    if(d.v!==VERSION)addMsg('','⚠️ '+v.name+' está com uma versão antiga da página. Peça para recarregar (F5).',true);
     addMsg('',v.name+' entrou',true);broadcast({t:'sys',text:v.name+' entrou'},conn.peer);sendCount();
     if(S.stream)callViewer(conn.peer);
   }else if(d.t==='chat'){
@@ -230,7 +240,8 @@ function broadcast(msg,except){for(const id in S.viewers)if(id!==except&&S.viewe
 function sendCount(){
   const n=Object.keys(S.viewers).length+1;$('people').textContent='Na sala: '+n;broadcast({t:'count',n});
   const list=[S.peer.id,...Object.keys(S.viewers).filter(id=>S.viewers[id].name!=='?')];
-  setRoster(list);broadcast({t:'roster',list});
+  const names={};for(const id in S.viewers)names[id]=S.viewers[id].name;
+  setRoster(list);broadcast({t:'roster',list,names});
 }
 function callViewer(id){
   const v=S.viewers[id];if(!v||!S.stream)return;
@@ -269,12 +280,13 @@ function joinRoom(){
   const fail=setTimeout(()=>{if(!joined){lobbyErr('Não achei essa sala. Confira o código e se o dono está online.');$('joinBtn').disabled=false;peer.destroy()}},12000);
   peer.on('open',()=>{
     const conn=peer.connect(PREFIX+code,{reliable:true});S.conn=conn;
-    conn.on('open',()=>{joined=true;clearTimeout(fail);enterRoom();status('Conectado',true);conn.send({t:'join',name:S.name})});
+    conn.on('open',()=>{joined=true;clearTimeout(fail);enterRoom();status('Conectado',true);conn.send({t:'join',name:S.name,v:VERSION})});
     conn.on('data',viewerData);
     conn.on('close',()=>{status('Sala encerrada',false);showVideo(null);$('emptyTxt').textContent='O dono da sala saiu.';addMsg('','A sala foi encerrada',true)});
   });
   peer.on('call',call=>{
     if(call.metadata&&call.metadata.kind==='voice'){onVoiceCall(call);return}
+    if(!call.metadata||call.metadata.kind!=='screen'){call.close();return}
     call.answer();
     call.on('stream',s=>{showVideo(s,false);status('Assistindo',true)});
   });
@@ -286,11 +298,15 @@ function joinRoom(){
 }
 function viewerData(d){
   if(!d||typeof d!=='object')return;
-  if(d.t==='welcome'){addMsg('','Você entrou na sala de '+String(d.host||'?'),true);$('emptyTxt').textContent=d.sharing?'Carregando a tela…':'Esperando '+String(d.host||'o dono')+' compartilhar a tela…'}
+  if(d.t==='welcome'){S.hostName=String(d.host||'');
+    if(d.v!==VERSION)addMsg('','⚠️ O dono da sala está com uma versão antiga da página. Peça para ele recarregar (F5) e criar a sala de novo.',true);addMsg('','Você entrou na sala de '+String(d.host||'?'),true);$('emptyTxt').textContent=d.sharing?'Carregando a tela…':'Esperando '+String(d.host||'o dono')+' compartilhar a tela…'}
   else if(d.t==='chat')addMsg(String(d.name),String(d.text));
   else if(d.t==='sys')addMsg('',String(d.text),true);
   else if(d.t==='count')$('people').textContent='Na sala: '+Number(d.n);
-  else if(d.t==='roster'&&Array.isArray(d.list))setRoster(d.list.filter(x=>typeof x==='string'));
+  else if(d.t==='roster'&&Array.isArray(d.list)){
+    S.names={};if(d.names&&typeof d.names==='object')for(const k in d.names)S.names[k]=String(d.names[k]).slice(0,24);
+    setRoster(d.list.filter(x=>typeof x==='string'));
+  }
   else if(d.t==='stopped'){showVideo(null);$('emptyTxt').textContent='O compartilhamento foi pausado.';status('Conectado',true)}
 }
 
