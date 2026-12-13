@@ -16,6 +16,8 @@ button{background:var(--acc);color:#fff;border:0;padding:0 18px;font-weight:600;
 button:hover{filter:brightness(1.1)}button:disabled{opacity:.45;cursor:default}
 button.ghost{background:transparent;border:1px solid var(--line);color:var(--ink)}
 button.red{background:var(--bad)}
+button.green{background:var(--ok);color:#06231a;border-color:transparent}
+button.muted{background:var(--bad);color:#fff;border-color:transparent}
 input{background:var(--bg);border:1px solid var(--line);color:var(--ink);padding:0 14px;font-size:16px;width:100%}
 input:focus,button:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 .hide{display:none!important}
@@ -79,6 +81,7 @@ aside h3{margin:0;padding:12px 16px;font-size:14px;color:var(--dim);font-weight:
     <span class="code" id="codeOut" title="Clique para copiar">------</span>
     <span class="pill"><span class="dot" id="dot"></span><span id="status">Conectando…</span></span>
     <span class="grow"></span>
+    <button id="micBtn" class="ghost">🎤 Ligar microfone</button>
     <button id="shareBtn" class="hide">Compartilhar tela</button>
     <button id="stopBtn" class="red hide">Parar</button>
     <button id="fsBtn" class="ghost">Tela cheia</button>
@@ -102,7 +105,53 @@ aside h3{margin:0;padding:12px 16px;font-size:14px;color:var(--dim);font-weight:
 const PREFIX='telinha-sala-v1-';
 const ABC='ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const $=id=>document.getElementById(id);
-const S={host:false,name:'',code:'',peer:null,stream:null,viewers:{},conn:null};
+const S={host:false,name:'',code:'',peer:null,stream:null,viewers:{},conn:null,mic:null,roster:[],voiceOut:{},voiceIn:{}};
+
+/* ---------- VOZ (todos se escutam) ---------- */
+function voiceCallAll(){
+  if(!S.mic||!S.peer)return;
+  for(const id of S.roster){
+    if(id===S.peer.id||S.voiceOut[id])continue;
+    const c=S.peer.call(id,S.mic,{metadata:{kind:'voice'}});
+    if(!c)continue;
+    S.voiceOut[id]=c;
+    c.on('close',()=>{if(S.voiceOut[id]===c)delete S.voiceOut[id]});
+    c.on('error',()=>{if(S.voiceOut[id]===c)delete S.voiceOut[id]});
+  }
+}
+function setRoster(list){
+  S.roster=list;
+  for(const id in S.voiceOut)if(!list.includes(id)){S.voiceOut[id].close();delete S.voiceOut[id]}
+  for(const id in S.voiceIn)if(!list.includes(id))stopVoice(id);
+  voiceCallAll();
+}
+function onVoiceCall(call){
+  call.answer();
+  call.on('stream',s=>{
+    stopVoice(call.peer);
+    const a=new Audio();a.autoplay=true;a.srcObject=s;
+    a.play().catch(()=>addMsg('','Clique em qualquer lugar da página para ouvir a voz dos outros',true));
+    S.voiceIn[call.peer]={a,call};
+  });
+  call.on('close',()=>stopVoice(call.peer));
+}
+function stopVoice(id){const v=S.voiceIn[id];if(!v)return;v.a.srcObject=null;delete S.voiceIn[id]}
+function micLabel(){
+  const b=$('micBtn');b.classList.remove('green','muted');
+  if(!S.mic){b.textContent='🎤 Ligar microfone';return}
+  const on=S.mic.getAudioTracks()[0].enabled;
+  b.textContent=on?'🎤 Microfone ligado':'🔇 Mudo';
+  b.classList.add(on?'green':'muted');
+}
+async function toggleMic(){
+  if(!S.mic){
+    try{S.mic=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}})}
+    catch(e){addMsg('','Não consegui acessar o microfone ('+e.name+'). Libere o microfone no cadeado da barra de endereço.',true);return}
+    voiceCallAll();addMsg('','Microfone ligado',true);micLabel();return;
+  }
+  const t=S.mic.getAudioTracks()[0];t.enabled=!t.enabled;micLabel();
+}
+document.addEventListener('click',()=>{for(const id in S.voiceIn)S.voiceIn[id].a.play().catch(()=>{})});
 
 try{$('nameIn').value=localStorage.getItem('telinha-nome')||''}catch(e){}
 const hashCode=location.hash.slice(1).toUpperCase();
@@ -154,6 +203,7 @@ function createRoom(tries=0){
     status('Erro: '+e.type,false);lobbyErr('Erro de conexão ('+e.type+').');
   });
   peer.on('disconnected',()=>{status('Reconectando…',false);peer.reconnect()});
+  peer.on('call',call=>{if(call.metadata&&call.metadata.kind==='voice')onVoiceCall(call);else call.close()});
   peer.on('connection',conn=>{
     S.viewers[conn.peer]={conn,call:null,name:'?'};
     conn.on('data',d=>hostData(conn,d));
@@ -177,11 +227,15 @@ function hostData(conn,d){
   }
 }
 function broadcast(msg,except){for(const id in S.viewers)if(id!==except&&S.viewers[id].conn.open)S.viewers[id].conn.send(msg)}
-function sendCount(){const n=Object.keys(S.viewers).length+1;$('people').textContent='Na sala: '+n;broadcast({t:'count',n})}
+function sendCount(){
+  const n=Object.keys(S.viewers).length+1;$('people').textContent='Na sala: '+n;broadcast({t:'count',n});
+  const list=[S.peer.id,...Object.keys(S.viewers).filter(id=>S.viewers[id].name!=='?')];
+  setRoster(list);broadcast({t:'roster',list});
+}
 function callViewer(id){
   const v=S.viewers[id];if(!v||!S.stream)return;
   if(v.call)v.call.close();
-  v.call=S.peer.call(id,S.stream);
+  v.call=S.peer.call(id,S.stream,{metadata:{kind:'screen'}});
 }
 async function startShare(){
   try{
@@ -220,6 +274,7 @@ function joinRoom(){
     conn.on('close',()=>{status('Sala encerrada',false);showVideo(null);$('emptyTxt').textContent='O dono da sala saiu.';addMsg('','A sala foi encerrada',true)});
   });
   peer.on('call',call=>{
+    if(call.metadata&&call.metadata.kind==='voice'){onVoiceCall(call);return}
     call.answer();
     call.on('stream',s=>{showVideo(s,false);status('Assistindo',true)});
   });
@@ -235,6 +290,7 @@ function viewerData(d){
   else if(d.t==='chat')addMsg(String(d.name),String(d.text));
   else if(d.t==='sys')addMsg('',String(d.text),true);
   else if(d.t==='count')$('people').textContent='Na sala: '+Number(d.n);
+  else if(d.t==='roster'&&Array.isArray(d.list))setRoster(d.list.filter(x=>typeof x==='string'));
   else if(d.t==='stopped'){showVideo(null);$('emptyTxt').textContent='O compartilhamento foi pausado.';status('Conectado',true)}
 }
 
@@ -244,9 +300,10 @@ $('joinBtn').onclick=joinRoom;
 $('codeIn').addEventListener('keydown',e=>{if(e.key==='Enter')joinRoom()});
 $('shareBtn').onclick=startShare;
 $('stopBtn').onclick=stopShare;
+$('micBtn').onclick=toggleMic;
 $('unmute').onclick=()=>{$('vid').muted=false;$('vid').play().catch(()=>{});$('unmute').classList.add('hide')};
 $('fsBtn').onclick=()=>{const st=$('stage');(document.fullscreenElement?document.exitFullscreen():st.requestFullscreen()).catch(()=>{})};
-$('leaveBtn').onclick=()=>{if(S.stream)S.stream.getTracks().forEach(t=>t.stop());if(S.peer)S.peer.destroy();location.hash='';location.reload()};
+$('leaveBtn').onclick=()=>{if(S.mic)S.mic.getTracks().forEach(t=>t.stop());if(S.stream)S.stream.getTracks().forEach(t=>t.stop());if(S.peer)S.peer.destroy();location.hash='';location.reload()};
 $('codeOut').onclick=()=>{navigator.clipboard&&navigator.clipboard.writeText(S.code).then(()=>addMsg('','Código copiado!',true)).catch(()=>{})};
 $('chatForm').addEventListener('submit',e=>{
   e.preventDefault();const text=$('chatIn').value.trim();if(!text)return;$('chatIn').value='';
