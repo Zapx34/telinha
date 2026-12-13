@@ -103,7 +103,7 @@ aside h3{margin:0;padding:12px 16px;font-size:14px;color:var(--dim);font-weight:
 <script>
 {
 const PREFIX='telinha-sala-v1-';
-const VERSION=3;
+const VERSION=4;
 const ABC='ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const $=id=>document.getElementById(id);
 const S={host:false,name:'',code:'',peer:null,stream:null,viewers:{},conn:null,mic:null,roster:[],voiceOut:{},voiceIn:{}};
@@ -185,11 +185,21 @@ function enterRoom(){
   $('codeOut').textContent=S.code;
 }
 function showVideo(stream,local){
-  $('vid').srcObject=stream;
-  $('vid').muted=true;
+  const vid=$('vid');
+  vid.srcObject=stream;
+  vid.muted=true;
   $('empty').classList.toggle('hide',!!stream);
-  $('unmute').classList.toggle('hide',!(stream&&!local&&stream.getAudioTracks().length));
-  if(!stream)$('vid').srcObject=null;
+  $('unmute').classList.add('hide');
+  if(!stream){vid.srcObject=null;return}
+  if(local)return;
+  if(!stream.getAudioTracks().length){addMsg('','A tela chegou sem som (quem compartilhou não marcou o áudio).',true);return}
+  /* tenta tocar com som automaticamente; se o navegador bloquear, mostra o botão */
+  vid.muted=false;
+  vid.play().then(()=>{if(!S.soundMsg){S.soundMsg=1;addMsg('','🔊 Som da tela ativado',true)}}).catch(()=>{
+    vid.muted=true;vid.play().catch(()=>{});
+    $('unmute').classList.remove('hide');
+    addMsg('','Clique em "🔊 Ativar som" para ouvir a tela compartilhada',true);
+  });
 }
 if(!window.Peer){lobbyErr('Não consegui carregar a biblioteca de conexão. Verifique sua internet e recarregue.')}
 
@@ -250,13 +260,19 @@ function callViewer(id){
 }
 async function startShare(){
   try{
-    const stream=await navigator.mediaDevices.getDisplayMedia({video:{frameRate:{ideal:30}},audio:true});
+    const stream=await navigator.mediaDevices.getDisplayMedia({
+      video:{frameRate:{ideal:30}},
+      audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false},
+      systemAudio:'include',selfBrowserSurface:'exclude',surfaceSwitching:'include'
+    });
     if(S.stream)S.stream.getTracks().forEach(t=>t.stop());
     S.stream=stream;showVideo(stream,true);
     stream.getVideoTracks()[0].addEventListener('ended',stopShare);
     for(const id in S.viewers)callViewer(id);
     $('shareBtn').textContent='Trocar tela';$('stopBtn').classList.remove('hide');
-    status('Compartilhando',true);addMsg('','Você começou a compartilhar a tela',true);
+    status('Compartilhando',true);
+    if(stream.getAudioTracks().length)addMsg('','Você começou a compartilhar a tela com som 🔊',true);
+    else addMsg('','⚠️ Compartilhando SEM som. Para enviar o som: clique em "Trocar tela", escolha a aba "Guia do Chrome" (ou "Tela inteira" no Windows) e ligue a opção "Compartilhar áudio". Janelas soltas não enviam som.',true);
   }catch(e){if(e.name!=='NotAllowedError')addMsg('','Não foi possível compartilhar: '+e.message,true)}
 }
 function stopShare(){
@@ -317,7 +333,7 @@ $('codeIn').addEventListener('keydown',e=>{if(e.key==='Enter')joinRoom()});
 $('shareBtn').onclick=startShare;
 $('stopBtn').onclick=stopShare;
 $('micBtn').onclick=toggleMic;
-$('unmute').onclick=()=>{$('vid').muted=false;$('vid').play().catch(()=>{});$('unmute').classList.add('hide')};
+$('unmute').onclick=()=>{$('vid').muted=false;$('vid').play().catch(()=>{});$('unmute').classList.add('hide');addMsg('','🔊 Som da tela ativado',true)};
 $('fsBtn').onclick=()=>{const st=$('stage');(document.fullscreenElement?document.exitFullscreen():st.requestFullscreen()).catch(()=>{})};
 $('leaveBtn').onclick=()=>{if(S.mic)S.mic.getTracks().forEach(t=>t.stop());if(S.stream)S.stream.getTracks().forEach(t=>t.stop());if(S.peer)S.peer.destroy();location.hash='';location.reload()};
 $('codeOut').onclick=()=>{navigator.clipboard&&navigator.clipboard.writeText(S.code).then(()=>addMsg('','Código copiado!',true)).catch(()=>{})};
