@@ -67,6 +67,12 @@ header h2{font-size:20px}
 #empty{position:absolute;inset:0;display:grid;place-items:center;text-align:center;padding:24px;color:var(--dim)}
 #empty div{display:grid;gap:14px;justify-items:center;max-width:380px}
 #unmute{position:absolute;bottom:16px;left:16px}
+#help{position:fixed;inset:0;background:#000b;display:grid;place-items:center;padding:16px;z-index:50}
+#help>div{width:min(480px,100%);max-height:90vh;overflow-y:auto;background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:24px;display:grid;gap:14px}
+#help h2{font-size:22px}
+#help ol{margin:0;padding-left:22px;display:grid;gap:8px}
+#help p{margin:0;color:var(--dim)}
+#help .row{justify-content:flex-end;flex-wrap:wrap}
 #cams{position:absolute;top:12px;right:12px;display:flex;flex-direction:column;gap:8px;z-index:2;max-height:calc(100% - 24px);overflow-y:auto}
 .tile{position:relative;width:clamp(120px,18vw,220px);aspect-ratio:4/3;border-radius:12px;overflow:hidden;background:#222;border:2px solid var(--line);box-shadow:0 4px 16px #0008;flex:none}
 .tile video{width:100%;height:100%;object-fit:cover;display:block}
@@ -106,14 +112,78 @@ aside h3{margin:0;padding:12px 16px;font-size:14px;color:var(--dim);font-weight:
   </aside>
 </section>
 
+<div id="help" class="hide" role="dialog" aria-modal="true" aria-labelledby="helpT">
+  <div>
+    <h2 id="helpT">Libere o microfone</h2>
+    <p id="helpWhy"></p>
+    <ol id="helpSteps"></ol>
+    <div class="row"><button class="ghost" id="helpClose">Fechar</button><button id="helpRetry">Tentar de novo</button></div>
+  </div>
+</div>
+
 <script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js"></script>
 <script>
 {
 const PREFIX='telinha-sala-v1-';
-const VERSION=5;
+const VERSION=6;
 const ABC='ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const $=id=>document.getElementById(id);
 const S={host:false,name:'',code:'',peer:null,stream:null,viewers:{},conn:null,mic:null,roster:[],voiceOut:{},voiceIn:{},cam:null,camOut:{},camIn:{}};
+
+/* ---------- AJUDA DE PERMISSÃO ---------- */
+function device(){
+  const ua=navigator.userAgent;
+  const ios=/iPhone|iPad|iPod/.test(ua)||(/Macintosh/.test(ua)&&navigator.maxTouchPoints>1);
+  if(/Instagram|FBAN|FBAV|FB_IAB|WhatsApp|TikTok|musical_ly|Line\//i.test(ua))return 'inapp';
+  if(ios)return /CriOS/.test(ua)?'ios-chrome':'ios-safari';
+  if(/Android/.test(ua))return 'android';
+  if(/Macintosh/.test(ua)&&/Safari/.test(ua)&&!/Chrome|Chromium|Edg|Firefox/.test(ua))return 'mac-safari';
+  if(/Firefox/.test(ua))return 'firefox';
+  return /Windows/.test(ua)?'win-chrome':(/Macintosh/.test(ua)?'mac-chrome':'chrome');
+}
+function permSteps(dev,what){
+  const W=what==='mic'?'Microfone':'Câmera',w=W.toLowerCase();
+  const site=location.host;
+  const S={
+    'inapp':['Você abriu o link dentro de um app (WhatsApp, Instagram…), que bloqueia o '+w+'.','Toque nos três pontinhos ( ⋮ ou ··· ) no canto da tela.','Escolha "Abrir no Chrome" ou "Abrir no Safari".','Entre na sala de novo e toque em ligar o '+w+'.'],
+    'ios-safari':['Toque no ícone "Aa" (ou no ícone de menu) ao lado do endereço do site.','Toque em "Ajustes do Site".','Em "'+W+'", escolha "Permitir".','Se não aparecer: abra Ajustes do iPhone → Apps → Safari → '+W+' → "Permitir".','Volte aqui e toque em "Tentar de novo".'],
+    'ios-chrome':['Abra os Ajustes do iPhone.','Desça até "Chrome" (ou Apps → Chrome).','Ligue a chave "'+W+'".','Volte aqui, recarregue a página e entre na sala de novo.'],
+    'android':['Toque no ícone ao lado do endereço do site (cadeado ou ajustes).','Toque em "Permissões" e ligue "'+W+'".','Se continuar: Configurações do celular → Apps → Chrome → Permissões → '+W+' → "Permitir".','Volte aqui e toque em "Tentar de novo".'],
+    'mac-safari':['Na barra de cima, clique em Safari → Ajustes.','Abra a aba "Sites" e escolha "'+W+'" na lista da esquerda.','Ao lado de '+site+', escolha "Permitir".','Se continuar: Ajustes do Sistema → Privacidade e Segurança → '+W+' → ligue o Safari.','Volte aqui e clique em "Tentar de novo".'],
+    'mac-chrome':['Clique no ícone à esquerda do endereço do site (cadeado ou ajustes).','Em "'+W+'", mude para "Permitir".','Se continuar: Ajustes do Sistema → Privacidade e Segurança → '+W+' → ligue o Google Chrome e reabra o Chrome.','Volte aqui e clique em "Tentar de novo".'],
+    'win-chrome':['Clique no ícone à esquerda do endereço do site (cadeado ou ajustes).','Em "'+W+'", mude para "Permitir".','Se continuar: Configurações do Windows → Privacidade e segurança → '+W+' → ligue "Acesso ao '+w+'" e "Permitir que aplicativos da área de trabalho acessem".','Volte aqui e clique em "Tentar de novo".'],
+    'firefox':['Clique no ícone de '+w+' riscado à esquerda do endereço do site.','Remova o bloqueio ("Bloqueado temporariamente" → X).','Clique em "Tentar de novo" e escolha "Permitir".'],
+    'chrome':['Clique no ícone à esquerda do endereço do site.','Em "'+W+'", mude para "Permitir".','Volte aqui e clique em "Tentar de novo".']
+  };
+  return S[dev]||S.chrome;
+}
+let helpRetry=null;
+function permHelp(what,err,retry){
+  const W=what==='mic'?'microfone':'câmera';
+  let why,steps;
+  if(err.name==='NotFoundError'||err.name==='OverconstrainedError'){
+    why='Não encontrei nenhum '+(what==='mic'?'microfone':'câmera')+' neste aparelho.';
+    steps=['Confira se o '+W+' está conectado (fone com microfone, webcam…).','Se for externo, tire e coloque de novo no computador.','Clique em "Tentar de novo".'];
+  }else if(err.name==='NotReadableError'||err.name==='AbortError'){
+    why='O '+W+' está sendo usado por outro programa.';
+    steps=['Feche Discord, Zoom, Meet, Teams, OBS ou outra aba que esteja usando o '+W+'.','Clique em "Tentar de novo".'];
+  }else if(!window.isSecureContext||!navigator.mediaDevices){
+    why='Este navegador não deixa usar o '+W+' aqui.';
+    steps=['Abra o site no Chrome, Edge, Firefox ou Safari atualizado.','Use o endereço que começa com https://'];
+  }else{
+    const dev=device();
+    why='O '+W+' está bloqueado'+(dev==='inapp'?'':' para este site')+'. Siga os passos abaixo (o site não consegue abrir essas configurações sozinho):';
+    steps=permSteps(dev,what);
+    if(dev==='inapp'){why=steps[0];steps=steps.slice(1)}
+  }
+  $('helpT').textContent='Libere '+(what==='mic'?'o microfone':'a câmera');
+  $('helpWhy').textContent=why;
+  $('helpSteps').innerHTML='';
+  for(const s of steps){const li=document.createElement('li');li.textContent=s;$('helpSteps').append(li)}
+  helpRetry=retry;
+  $('help').classList.remove('hide');$('helpRetry').focus();
+}
+function closeHelp(){$('help').classList.add('hide')}
 
 /* ---------- VOZ (todos se escutam) ---------- */
 function voiceCallAll(){
@@ -157,7 +227,7 @@ function camLabel(){const b=$('camBtn');b.classList.toggle('green',!!S.cam);b.te
 async function toggleCam(){
   if(!S.cam){
     try{S.cam=await navigator.mediaDevices.getUserMedia({video:{width:{ideal:640},height:{ideal:480},frameRate:{ideal:24}},audio:false})}
-    catch(e){addMsg('','Não consegui acessar a câmera ('+e.name+'). Libere a câmera no cadeado da barra de endereço.',true);return}
+    catch(e){permHelp('cam',e,toggleCam);return}
     addTile('me',S.cam,'Você',true);camCallAll();camLabel();return;
   }
   S.cam.getTracks().forEach(t=>t.stop());S.cam=null;
@@ -206,7 +276,7 @@ function micLabel(){
 async function toggleMic(){
   if(!S.mic){
     try{S.mic=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}})}
-    catch(e){addMsg('','Não consegui acessar o microfone ('+e.name+'). Libere o microfone no cadeado da barra de endereço.',true);return}
+    catch(e){permHelp('mic',e,toggleMic);return}
     voiceCallAll();addMsg('','Microfone ligado',true);micLabel();return;
   }
   const t=S.mic.getAudioTracks()[0];t.enabled=!t.enabled;micLabel();
@@ -392,6 +462,10 @@ $('shareBtn').onclick=startShare;
 $('stopBtn').onclick=stopShare;
 $('micBtn').onclick=toggleMic;
 $('camBtn').onclick=toggleCam;
+$('helpClose').onclick=closeHelp;
+$('helpRetry').onclick=()=>{closeHelp();if(helpRetry)helpRetry()};
+$('help').addEventListener('click',e=>{if(e.target===$('help'))closeHelp()});
+document.addEventListener('keydown',e=>{if(e.key==='Escape')closeHelp()});
 $('unmute').onclick=()=>{$('vid').muted=false;$('vid').play().catch(()=>{});$('unmute').classList.add('hide');addMsg('','🔊 Som da tela ativado',true)};
 $('fsBtn').onclick=()=>{const st=$('stage');(document.fullscreenElement?document.exitFullscreen():st.requestFullscreen()).catch(()=>{})};
 $('leaveBtn').onclick=()=>{if(S.cam)S.cam.getTracks().forEach(t=>t.stop());if(S.mic)S.mic.getTracks().forEach(t=>t.stop());if(S.stream)S.stream.getTracks().forEach(t=>t.stop());if(S.peer)S.peer.destroy();location.hash='';location.reload()};
